@@ -329,6 +329,8 @@ async function initDB() {
       UNIQUE(guild_id, name)
     )
   `);
+  await pool.query(`ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS expires_at BIGINT`);
+  await pool.query(`ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS claim_days INTEGER`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS user_campaign_cards (
       guild_id TEXT, user_id TEXT, campaign_id INTEGER REFERENCES campaigns(id) ON DELETE CASCADE,
@@ -558,12 +560,12 @@ async function resolveManagerRole(guildId) {
 // =====================
 // CAMPAIGN HELPERS
 // =====================
-async function createCampaign(guildId, name, label) {
+async function createCampaign(guildId, name, label, expiresAt = null, claimDays = null) {
   const res = await pool.query(
-    `INSERT INTO campaigns (guild_id, name, label, created_at, active) VALUES ($1,$2,$3,$4,TRUE)
-     ON CONFLICT (guild_id, name) DO UPDATE SET label=EXCLUDED.label, ended_at=NULL, active=TRUE
+    `INSERT INTO campaigns (guild_id, name, label, created_at, active, expires_at, claim_days) VALUES ($1,$2,$3,$4,TRUE,$5,$6)
+     ON CONFLICT (guild_id, name) DO UPDATE SET label=EXCLUDED.label, ended_at=NULL, active=TRUE, expires_at=EXCLUDED.expires_at, claim_days=EXCLUDED.claim_days
      RETURNING id`,
-    [guildId, name, label, Date.now()]
+    [guildId, name, label, Date.now(), expiresAt, claimDays]
   );
   return res.rows[0].id;
 }
@@ -673,6 +675,12 @@ const commands = [
         )
         .addStringOption((o) =>
           o.setName("label").setDescription("Display name (e.g. Summer 2025 Event)")
+        )
+        .addStringOption((o) =>
+          o.setName("expires").setDescription("Start only: last day to earn stamps, format YYYY-MM-DD (optional)")
+        )
+        .addIntegerOption((o) =>
+          o.setName("claim_days").setDescription("Start only: days members have to claim a completed card (optional)").setMinValue(1).setMaxValue(3650)
         )
     )
     .addSubcommand((s) =>
@@ -1171,11 +1179,19 @@ client.on("interactionCreate", async (interaction) => {
         const claimStatus = isClaimed ? `<:checkmark:1510784068487479318> Claimed` : `<:wrong:1510784077794377838> Unclaimed`;
         const date = `<t:${Math.floor(r.completed_at / 1000)}:D>`;
         let campaignName = "No Campaign";
+        let claimNote = "";
         if (r.campaign_id) {
-          const campRes = await pool.query("SELECT label FROM campaigns WHERE id=$1", [r.campaign_id]);
-          if (campRes.rows[0]) campaignName = campRes.rows[0].label;
+          const campRes = await pool.query("SELECT label, claim_days FROM campaigns WHERE id=$1", [r.campaign_id]);
+          if (campRes.rows[0]) {
+            campaignName = campRes.rows[0].label;
+            const cd = campRes.rows[0].claim_days;
+            if (cd && !isClaimed) {
+              const deadline = Number(r.completed_at) + cd * 86400000;
+              claimNote = deadline < Date.now() ? " — ⏰ Claim expired" : ` — claim by <t:${Math.floor(deadline / 1000)}:D>`;
+            }
+          }
         }
-        lines.push(`<:Board_Princess_Stamp:1510805274779320410> Card #${r.card_number} — ${campaignName} — Completed — ${date} — ${claimStatus}`);
+        lines.push(`<:Board_Princess_Stamp:1510805274779320410> Card #${r.card_number} — ${campaignName} — Completed — ${date} — ${claimStatus}${claimNote}`);
       }
 
       // Current in-progress card
@@ -1416,9 +1432,18 @@ client.on("interactionCreate", async (interaction) => {
       if (action === "start") {
         if (!name) return interaction.reply({ content: "❌ Provide a `name` for the campaign (e.g. `summer2025`).", flags: 64 });
         const displayLabel = label || name;
-        const id = await createCampaign(guildId, name, displayLabel);
+        const expiresRaw = interaction.options.getString("expires");
+        const claimDays = interaction.options.getInteger("claim_days");
+        let expiresAt = null;
+        if (expiresRaw) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresRaw) || isNaN(Date.parse(expiresRaw))) return interaction.reply({ content: "❌ `expires` must look like `2026-12-31`.", flags: 64 });
+          expiresAt = Date.parse(expiresRaw + "T23:59:59Z");
+          if (expiresAt < Date.now()) return interaction.reply({ content: "❌ That expiry date is already in the past.", flags: 64 });
+        }
+        const id = await createCampaign(guildId, name, displayLabel, expiresAt, claimDays);
+        const expLine = (expiresAt ? `\n> **Stamps expire:** <t:${Math.floor(expiresAt / 1000)}:D>` : "") + (claimDays ? `\n> **Claim window:** ${claimDays} day(s) after completion` : "");
         return interaction.reply({
-          content: `<a:checkmarkgood:1510786567482904707> **Campaign started!**\n> **Name (ID):** \`${name}\`\n> **Label:** ${displayLabel}\n> **Campaign ID:** #${id}\n\nUse \`/stamp add @user campaign:${name}\` to tag stamps to this campaign.`,
+          content: `<a:checkmarkgood:1510786567482904707> **Campaign started!**\n> **Name (ID):** \`${name}\`\n> **Label:** ${displayLabel}\n> **Campaign ID:** #${id}${expLine}\n\nUse \`/stamp add @user campaign:${name}\` to tag stamps to this campaign.`,
           allowedMentions: { users: [] },
         });
       }
@@ -1435,7 +1460,9 @@ client.on("interactionCreate", async (interaction) => {
         const lines = rows.map(r => {
           const status = r.active ? "🟢 Active" : "🔴 Ended";
           const since = `<t:${Math.floor(r.created_at / 1000)}:D>`;
-          return `${status} **${r.label}** (\`${r.name}\`) — started ${since}`;
+          const exp = r.expires_at ? ` — ${Number(r.expires_at) < Date.now() ? "⏰ expired" : "expires"} <t:${Math.floor(r.expires_at / 1000)}:D>` : "";
+          const cd = r.claim_days ? ` — claim within ${r.claim_days}d` : "";
+          return `${status} **${r.label}** (\`${r.name}\`) — started ${since}${exp}${cd}`;
         });
         return interaction.reply({ content: `<a:list:1510793730070937620> **Campaigns**\n\n${lines.join("\n")}`, allowedMentions: { users: [] } });
       }
@@ -1480,6 +1507,7 @@ client.on("interactionCreate", async (interaction) => {
         const campaignName = interaction.options.getString("campaign", true);
         const camp = await getActiveCampaign(guildId, campaignName);
         if (!camp) return interaction.editReply(`<:wrong:1510784077794377838> No active campaign named \`${campaignName}\`. Start one first with \`/stamp campaign action:Start\`.`);
+        if (camp.expires_at && Number(camp.expires_at) < Date.now()) return interaction.editReply(`⏰ Campaign **${camp.label}** expired on <t:${Math.floor(camp.expires_at / 1000)}:D>. No more stamps can be added.`);
         campaignId = camp.id;
         campaignLabel = camp.label;
 
