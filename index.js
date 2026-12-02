@@ -665,6 +665,7 @@ const commands = [
           o.setName("action").setDescription("What to do").setRequired(true)
             .addChoices(
               { name: "🚀 Start campaign", value: "start" },
+              { name: "✏️ Edit campaign", value: "edit" },
               { name: "🛑 End campaign", value: "end" },
               { name: "📋 List campaigns", value: "list" },
               { name: "🏆 Campaign leaderboard", value: "leaderboard" },
@@ -677,10 +678,13 @@ const commands = [
           o.setName("label").setDescription("Display name (e.g. Summer 2025 Event)")
         )
         .addStringOption((o) =>
-          o.setName("expires").setDescription("Start only: last day to earn stamps, format YYYY-MM-DD (optional)")
+          o.setName("expires").setDescription("Start/Edit: last day to earn stamps, format YYYY-MM-DD (optional)")
         )
         .addIntegerOption((o) =>
-          o.setName("claim_days").setDescription("Start only: days members have to claim a completed card (optional)").setMinValue(1).setMaxValue(3650)
+          o.setName("claim_days").setDescription("Start/Edit: days members have to claim a completed card (optional)").setMinValue(1).setMaxValue(3650)
+        )
+        .addStringOption((o) =>
+          o.setName("new_name").setDescription("Edit only: rename the internal name (no spaces)")
         )
     )
     .addSubcommand((s) =>
@@ -1446,6 +1450,38 @@ client.on("interactionCreate", async (interaction) => {
           content: `<a:checkmarkgood:1510786567482904707> **Campaign started!**\n> **Name (ID):** \`${name}\`\n> **Label:** ${displayLabel}\n> **Campaign ID:** #${id}${expLine}\n\nUse \`/stamp add @user campaign:${name}\` to tag stamps to this campaign.`,
           allowedMentions: { users: [] },
         });
+      }
+
+      if (action === "edit") {
+        if (!name) return interaction.reply({ content: "❌ Choose the campaign `name` to edit.", flags: 64 });
+        const found = await pool.query("SELECT * FROM campaigns WHERE guild_id=$1 AND name=$2", [guildId, name]);
+        const c = found.rows[0];
+        if (!c) return interaction.reply({ content: `❌ Campaign \`${name}\` not found.`, flags: 64 });
+        const sets = [], vals = [], changes = [];
+        const add = (col, v) => { vals.push(v); sets.push(`${col}=$${vals.length}`); };
+        if (label) { add("label", label); changes.push(`Label → **${label}**`); }
+        const newNameRaw = interaction.options.getString("new_name");
+        if (newNameRaw) {
+          const nn = newNameRaw.toLowerCase().trim().replace(/\s+/g, "_");
+          const dup = await pool.query("SELECT 1 FROM campaigns WHERE guild_id=$1 AND name=$2 AND id<>$3", [guildId, nn, c.id]);
+          if (dup.rows.length) return interaction.reply({ content: `❌ A campaign named \`${nn}\` already exists.`, flags: 64 });
+          add("name", nn); changes.push(`Name → \`${nn}\``);
+        }
+        const expiresRaw = interaction.options.getString("expires");
+        if (expiresRaw) {
+          if (["none", "off", "clear"].includes(expiresRaw.toLowerCase())) { add("expires_at", null); changes.push("Expiry removed"); }
+          else {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(expiresRaw) || isNaN(Date.parse(expiresRaw))) return interaction.reply({ content: "❌ `expires` must look like `2026-12-31` (or `none` to remove).", flags: 64 });
+            const t = Date.parse(expiresRaw + "T23:59:59Z");
+            add("expires_at", t); changes.push(`Expires → <t:${Math.floor(t / 1000)}:D>`);
+          }
+        }
+        const cdays = interaction.options.getInteger("claim_days");
+        if (cdays) { add("claim_days", cdays); changes.push(`Claim window → ${cdays} day(s)`); }
+        if (!sets.length) return interaction.reply({ content: "❌ Nothing to change. Provide `label`, `new_name`, `expires` or `claim_days`.", flags: 64 });
+        vals.push(c.id);
+        await pool.query(`UPDATE campaigns SET ${sets.join(", ")} WHERE id=$${vals.length}`, vals);
+        return interaction.reply({ content: `<:checkmark:1510784068487479318> **Campaign updated** (\`${c.name}\`)\n${changes.map(x => "> " + x).join("\n")}\n\nStamps and cards are unchanged.`, allowedMentions: { users: [] } });
       }
 
       if (action === "end") {
