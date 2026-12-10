@@ -922,12 +922,12 @@ client.on("interactionCreate", async (interaction) => {
 
   if (sub === "unclaimed" && focused.name === "campaign") {
     const rows = await pool.query(
-      `SELECT name, label, active FROM campaigns WHERE guild_id=$1 ORDER BY active DESC, created_at DESC LIMIT 25`,
+      `SELECT name, label FROM campaigns WHERE guild_id=$1 AND active=TRUE ORDER BY created_at DESC LIMIT 25`,
       [interaction.guildId]
     );
     const choices = rows.rows
       .filter(r => r.label.toLowerCase().includes(focused.value.toLowerCase()) || r.name.toLowerCase().includes(focused.value.toLowerCase()))
-      .map(r => ({ name: `${r.active ? "🟢" : "🔴"} ${r.label}`, value: r.name }));
+      .map(r => ({ name: r.label, value: r.name }));
     return interaction.respond(choices);
   }
 
@@ -1066,7 +1066,7 @@ client.on("interactionCreate", async (interaction) => {
       const res = await pool.query(
         `SELECT c.user_id, c.card_number, c.completed_at, c.campaign_id, camp.label, camp.claim_days
          FROM completed_cards c LEFT JOIN campaigns camp ON camp.id = c.campaign_id
-         WHERE c.guild_id=$1 AND c.claimed IS NOT TRUE ${campFilter ? "AND c.campaign_id=$2" : ""}
+         WHERE c.guild_id=$1 AND c.claimed IS NOT TRUE ${campFilter ? "" : "AND (camp.active IS TRUE OR c.campaign_id IS NULL)"} ${campFilter ? "AND c.campaign_id=$2" : ""}
          ORDER BY c.completed_at ASC`,
         campFilter ? [guildId, campFilter.id] : [guildId]
       );
