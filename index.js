@@ -1082,7 +1082,7 @@ client.on("interactionCreate", async (interaction) => {
         const member = await interaction.guild.members.fetch(userId).catch(() => null);
         if (!member) continue;
         total += cards.length;
-        let block = `### ${member.user.username} — ${cards.length} unclaimed\n`;
+        let block = `### <@${userId}> — ${cards.length} unclaimed\n`;
         for (const r of cards) {
           const date = `<t:${Math.floor(Number(r.completed_at) / 1000)}:D>`;
           let note = "";
