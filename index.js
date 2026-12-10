@@ -618,6 +618,7 @@ const commands = [
         .addStringOption((o) =>
           o.setName("campaign").setDescription("Only show this campaign (optional)").setAutocomplete(true)
         )
+        .addUserOption((o) => o.setName("user").setDescription("Only show this member (optional)"))
     )
     .addSubcommand((s) =>
       s.setName("announce").setDescription("DM all members with a new card design announcement (managers only)")
@@ -965,12 +966,18 @@ client.on("interactionCreate", async (interaction) => {
         if (!cr.rows[0]) return interaction.editReply({ content: `<:wrong:1510784077794377838> Campaign \`${campName}\` not found.` });
         campFilter = cr.rows[0];
       }
+      const userFilter = interaction.options.getUser("user");
+      const params = [guildId];
+      let extra = "";
+      if (campFilter) { params.push(campFilter.id); extra += ` AND c.campaign_id=$${params.length}`; }
+      else extra += " AND (camp.active IS TRUE OR c.campaign_id IS NULL)";
+      if (userFilter) { params.push(userFilter.id); extra += ` AND c.user_id=$${params.length}`; }
       const res = await pool.query(
         `SELECT c.user_id, c.card_number, c.completed_at, c.campaign_id, camp.label, camp.claim_days
          FROM completed_cards c LEFT JOIN campaigns camp ON camp.id = c.campaign_id
-         WHERE c.guild_id=$1 AND c.claimed IS NOT TRUE ${campFilter ? "" : "AND (camp.active IS TRUE OR c.campaign_id IS NULL)"} ${campFilter ? "AND c.campaign_id=$2" : ""}
+         WHERE c.guild_id=$1 AND c.claimed IS NOT TRUE${extra}
          ORDER BY c.completed_at ASC`,
-        campFilter ? [guildId, campFilter.id] : [guildId]
+        params
       );
       // group by member, skip anyone no longer in the server
       const byUser = new Map();
@@ -996,7 +1003,7 @@ client.on("interactionCreate", async (interaction) => {
         }
         entries.push(block);
       }
-      const title = `## <a:RojasClock:1510787896574083182> Unclaimed Rewards${campFilter ? ` — ${campFilter.label}` : ""} <a:RojasClock:1510787896574083182>`;
+      const title = `## <a:RojasClock:1510787896574083182> Unclaimed Rewards${campFilter ? ` — ${campFilter.label}` : ""}${userFilter ? ` — ${userFilter.username}` : ""} <a:RojasClock:1510787896574083182>`;
       if (!entries.length) return interaction.editReply({ content: `${title}\n\n<:checkmark:1510784068487479318> No unclaimed rewards right now.` });
 
       // build pages under the 2000-char limit
@@ -1255,8 +1262,9 @@ client.on("interactionCreate", async (interaction) => {
       const buffer = await renderStampCard(campCard.card_id, count, campCard.stamp_id || "gold_stamp");
 
       return interaction.reply({
-        content: `👑 **${user.username}** — **${camp.label}** — **${STAMP_CARDS[campCard.card_id].name}** — **${count}/${STAMP_GOAL}**`,
+        content: `👑 ${user} — **${camp.label}** — **${STAMP_CARDS[campCard.card_id].name}** — **${count}/${STAMP_GOAL}**`,
         files: [{ attachment: buffer, name: "stamp-card.png" }],
+        allowedMentions: { users: [], roles: [] },
       });
     }
 
