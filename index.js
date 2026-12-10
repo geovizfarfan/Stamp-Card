@@ -548,6 +548,9 @@ async function resolveChannel(guildId, type) {
   if (type === "log") return settings?.log_channel_id || STAMP_LOG_CHANNEL_ID || "";
   return settings?.completed_channel_id || STAMP_COMPLETED_CHANNEL_ID || "";
 }
+function isAdminOrOwner(interaction) {
+  return interaction.guild.ownerId === interaction.user.id || !!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
+}
 async function resolveRewardRole(guildId) {
   const settings = await getGuildSettings(guildId);
   return settings?.reward_role_id || REWARD_ROLE_ID || "";
@@ -621,14 +624,13 @@ const commands = [
         .addUserOption((o) => o.setName("user").setDescription("Only show this member (optional)"))
     )
     .addSubcommand((s) =>
-      s.setName("announce").setDescription("DM all members with a new card design announcement (managers only)")
+      s.setName("announce").setDescription("DM all members with a new card design announcement (admin/owner only)")
         .addStringOption((o) =>
           o.setName("message").setDescription("The announcement message to DM all members").setRequired(true)
         )
     )
     .addSubcommand((s) =>
-      s.setName("view").setDescription("View stamp progress")
-        .addUserOption((o) => o.setName("user").setDescription("Member to view").setRequired(true))
+      s.setName("view").setDescription("View your stamp progress")
         .addStringOption((o) =>
           o.setName("campaign").setDescription("Which campaign to view").setRequired(true).setAutocomplete(true)
         )
@@ -637,8 +639,7 @@ const commands = [
       s.setName("leaderboard").setDescription("View the top stamp holders")
     )
     .addSubcommand((s) =>
-      s.setName("history").setDescription("View completed stamp card history")
-        .addUserOption((o) => o.setName("user").setDescription("User (optional)"))
+      s.setName("history").setDescription("View your completed stamp card history")
     )
     .addSubcommand((s) =>
       s.setName("setcard").setDescription("Choose your stamp card design")
@@ -654,7 +655,7 @@ const commands = [
         .addUserOption((o) => o.setName("user").setDescription("Set card for this user (managers only)"))
     )
     .addSubcommand((s) =>
-      s.setName("campaign").setDescription("Manage stamp campaigns (managers only)")
+      s.setName("campaign").setDescription("Manage stamp campaigns (admin/owner only)")
         .addStringOption((o) =>
           o.setName("action").setDescription("What to do").setRequired(true)
             .addChoices(
@@ -698,13 +699,6 @@ const commands = [
         .addStringOption((o) => o.setName("campaign").setDescription("Campaign to remove stamps from").setRequired(true).setAutocomplete(true))
         .addIntegerOption((o) => o.setName("amount").setDescription("Amount").setRequired(true).setMinValue(1))
         .addStringOption((o) => o.setName("reason").setDescription("Reason for removing stamps").setRequired(true))
-    )
-    .addSubcommand((s) =>
-      s.setName("reset").setDescription("Reset a user's stamps (managers only)")
-        .addUserOption((o) => o.setName("user").setDescription("User").setRequired(true))
-        .addStringOption((o) =>
-          o.setName("card").setDescription("Switch to a new card after reset (optional)").setAutocomplete(true)
-        )
     )
     .addSubcommand((s) =>
       s.setName("claim").setDescription("Mark a completed card as claimed/unclaimed (managers only)")
@@ -883,7 +877,7 @@ client.on("interactionCreate", async (interaction) => {
   const focused = interaction.options.getFocused(true);
   console.log(`Autocomplete triggered: sub=${sub} focused=${focused.name} guild=${interaction.guildId}`);
 
-  try {  if ((sub === "setcard" || sub === "reset") && focused.name === "card") {
+  try {  if (sub === "setcard" && focused.name === "card") {
     const choices = Object.entries(STAMP_CARDS)
       .filter(([, card]) => card.name.toLowerCase().includes(focused.value.toLowerCase()))
       .slice(0, 25)
@@ -1038,7 +1032,7 @@ client.on("interactionCreate", async (interaction) => {
 
     // ===== ANNOUNCE =====
     if (sub === "announce") {
-      if (!(await canManage(interaction))) return interaction.reply({ content: "❌ You don't have permission to send announcements.", flags: 64 });
+      if (!isAdminOrOwner(interaction)) return interaction.reply({ content: "❌ Only the server owner or admins can send announcements.", flags: 64 });
       const message = interaction.options.getString("message", true);
       await interaction.deferReply({ flags: 64 });
 
@@ -1058,7 +1052,7 @@ client.on("interactionCreate", async (interaction) => {
 
     // ===== HISTORY =====
     if (sub === "history") {
-      const user = interaction.options.getUser("user") || interaction.user;
+      const user = interaction.user;
       const rows = await getHistory(guildId, user.id);
       const total = await countCompleted(guildId, user.id);
       const savedCard = await getCard(guildId, user.id);
@@ -1244,7 +1238,7 @@ client.on("interactionCreate", async (interaction) => {
 
     // ===== VIEW =====
     if (sub === "view") {
-      const user = interaction.options.getUser("user", true);
+      const user = interaction.user;
       const campaignName = interaction.options.getString("campaign", true);
 
       // Resolve campaign
@@ -1258,7 +1252,7 @@ client.on("interactionCreate", async (interaction) => {
       const campCard = await getCampaignCard(guildId, user.id, camp.id);
       if (!campCard || !STAMP_CARDS[campCard.card_id]) {
         return interaction.reply({
-          content: `👑 **${user.username}** hasn't set a card for **${camp.label}** yet. They need to run \`/stamp setcard\` and select **${camp.label}**.`,
+          content: `👑 You haven't set a card for **${camp.label}** yet. Run \`/stamp setcard\` and select **${camp.label}**.`,
           flags: 64,
         });
       }
@@ -1310,7 +1304,7 @@ client.on("interactionCreate", async (interaction) => {
 
     // ===== CAMPAIGN =====
     if (sub === "campaign") {
-      if (!(await canManage(interaction))) return interaction.reply({ content: "❌ You don't have permission to manage campaigns.", flags: 64 });
+      if (!isAdminOrOwner(interaction)) return interaction.reply({ content: "❌ Only the server owner or admins can manage campaigns.", flags: 64 });
       const action = interaction.options.getString("action", true);
       const name = interaction.options.getString("name")?.toLowerCase().replace(/\s+/g, "_");
       const label = interaction.options.getString("label");
@@ -1410,7 +1404,7 @@ client.on("interactionCreate", async (interaction) => {
     }
 
     // ===== ADD / REMOVE / RESET =====
-    if (sub === "add" || sub === "remove" || sub === "reset") {
+    if (sub === "add" || sub === "remove") {
       if (!(await canManage(interaction))) return interaction.reply({ content: "❌ You don't have permission to manage stamps.", flags: 64 });
       await interaction.deferReply();
 
@@ -1459,24 +1453,6 @@ client.on("interactionCreate", async (interaction) => {
       }
 
       if (!STAMP_CARDS[cardId]) return interaction.editReply({ content: `❌ Card \`${cardId}\` not found. Ask the user to run \`/stamp setcard\`.` });
-
-      // RESET
-      if (sub === "reset") {
-        const current = await getCount(guildId, targetUser.id, cardId);
-        await resetUser(guildId, targetUser.id, cardId);
-        const newCardId = interaction.options.getString("card") || interaction.options.getString("card2");
-        if (newCardId && STAMP_CARDS[newCardId]) await setCard(guildId, targetUser.id, newCardId);
-        const activeCardId = newCardId && STAMP_CARDS[newCardId] ? newCardId : cardId;
-        const cardSwitchNote = newCardId && STAMP_CARDS[newCardId] ? ` Their card has been switched to **${STAMP_CARDS[newCardId].name}**.` : "";
-        const rewardRoleId = await resolveRewardRole(guildId);
-        if (rewardRoleId && targetMember.roles.cache.has(rewardRoleId)) await targetMember.roles.remove(rewardRoleId).catch(() => {});
-        await logStampWithImage({
-          interaction, targetUser, cardId: activeCardId, stampId: "black_stamp",
-          action: `♻️ Reset (was ${current})${newCardId && STAMP_CARDS[newCardId] ? ` → switched to ${STAMP_CARDS[newCardId].name}` : ""}`,
-          count: 0,
-        });
-        return interaction.editReply(`♻️ Reset complete. ${targetUser.username} is now **0/${STAMP_GOAL}** on **${STAMP_CARDS[activeCardId].name}**.${cardSwitchNote}`);
-      }
 
       const amount = interaction.options.getInteger("amount") || 1;
       const overrideStamp = interaction.options.getString("stamp_design");
