@@ -648,6 +648,9 @@ const commands = [
         .addStringOption((o) =>
           o.setName("campaign").setDescription("Which campaign is this card for").setRequired(true).setAutocomplete(true)
         )
+        .addStringOption((o) =>
+          o.setName("stamp").setDescription("Stamp design you want on your card (optional)").addChoices(...STAMP_CHOICES)
+        )
         .addUserOption((o) => o.setName("user").setDescription("Set card for this user (managers only)"))
     )
     .addSubcommand((s) =>
@@ -1190,7 +1193,8 @@ client.on("interactionCreate", async (interaction) => {
         if (!c) return interaction.editReply(`<:wrong:1510784077794377838> Campaign \`${campaignName}\` not found.`);
 
         const existingCampCard = await getCampaignCard(guildId, userId, c.id);
-        const stampId = existingCampCard?.stamp_id || "gold_stamp";
+        const stampId = stampChoice || existingCampCard?.stamp_id || "gold_stamp";
+        if (stampChoice && !STAMPS[stampChoice]) return interaction.editReply("<:wrong:1510784077794377838> Unknown stamp choice. Please pick from the list.");
 
         // Transfer stamps from old card to new card if card changed
         if (existingCampCard && existingCampCard.card_id !== cardId) {
@@ -1202,11 +1206,12 @@ client.on("interactionCreate", async (interaction) => {
         }
 
         await setCampaignCard(guildId, userId, c.id, cardId, stampId);
+        if (stampChoice) await setCampaignStamp(guildId, userId, c.id, stampChoice);
 
         const count = await getCount(guildId, userId, cardId, c.id);
         const previewBuffer = await renderStampCard(cardId, Math.max(count, 1), stampId);
         return interaction.editReply({
-          content: `<:checkmark:1510784068487479318> ${isOther ? `**${targetUser.username}'s**` : "Your"} card for **${c.label}** is now **${STAMP_CARDS[cardId].name}**!${count > 0 ? ` (${count} stamps carried over)` : ""}`,
+          content: `<:checkmark:1510784068487479318> ${isOther ? `**${targetUser.username}'s**` : "Your"} card for **${c.label}** is now **${STAMP_CARDS[cardId].name}**${stampChoice ? ` with the **${STAMPS[stampChoice].name}** stamp` : ""}!${count > 0 ? ` (${count} stamps carried over)` : ""}`,
           files: [{ attachment: previewBuffer, name: "card-preview.png" }],
         });
       }
