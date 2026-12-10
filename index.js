@@ -623,6 +623,12 @@ const commands = [
       s.setName("memberlist").setDescription("Show all members' stamp counts (managers only)")
     )
     .addSubcommand((s) =>
+      s.setName("unclaimed").setDescription("List members' unclaimed rewards by campaign (managers only)")
+        .addStringOption((o) =>
+          o.setName("campaign").setDescription("Only show this campaign (optional)").setAutocomplete(true)
+        )
+    )
+    .addSubcommand((s) =>
       s.setName("memberstats").setDescription("Show a member's full stamp record (managers only)")
         .addUserOption((o) => o.setName("user").setDescription("Member to look up").setRequired(true))
     )
@@ -914,6 +920,17 @@ client.on("interactionCreate", async (interaction) => {
     return interaction.respond(choices);
   }
 
+  if (sub === "unclaimed" && focused.name === "campaign") {
+    const rows = await pool.query(
+      `SELECT name, label, active FROM campaigns WHERE guild_id=$1 ORDER BY active DESC, created_at DESC LIMIT 25`,
+      [interaction.guildId]
+    );
+    const choices = rows.rows
+      .filter(r => r.label.toLowerCase().includes(focused.value.toLowerCase()) || r.name.toLowerCase().includes(focused.value.toLowerCase()))
+      .map(r => ({ name: `${r.active ? "🟢" : "🔴"} ${r.label}`, value: r.name }));
+    return interaction.respond(choices);
+  }
+
   if ((sub === "add" || sub === "remove" || sub === "reassign" || sub === "view") && focused.name === "campaign") {
     const rows = await pool.query(
       `SELECT name, label FROM campaigns WHERE guild_id=$1 AND active=TRUE ORDER BY created_at DESC LIMIT 25`,
@@ -1030,6 +1047,78 @@ client.on("interactionCreate", async (interaction) => {
         if (btn.customId === "ml_prev") currentPage = Math.max(0, currentPage - 1);
         if (btn.customId === "ml_next") currentPage = Math.min(totalPages - 1, currentPage + 1);
         await btn.update({ content: await buildPage(currentPage), components: buildButtons(currentPage) });
+      });
+      collector.on("end", () => msg.edit({ components: [] }).catch(() => {}));
+      return;
+    }
+
+    // ===== UNCLAIMED =====
+    if (sub === "unclaimed") {
+      if (!(await canManage(interaction))) return interaction.reply({ content: "<:wrong:1510784077794377838> You don't have permission to view unclaimed rewards.", flags: 64 });
+      await interaction.deferReply();
+      const campName = interaction.options.getString("campaign");
+      let campFilter = null;
+      if (campName) {
+        const cr = await pool.query("SELECT id, label FROM campaigns WHERE guild_id=$1 AND name=$2", [guildId, campName]);
+        if (!cr.rows[0]) return interaction.editReply({ content: `<:wrong:1510784077794377838> Campaign \`${campName}\` not found.` });
+        campFilter = cr.rows[0];
+      }
+      const res = await pool.query(
+        `SELECT c.user_id, c.card_number, c.completed_at, c.campaign_id, camp.label, camp.claim_days
+         FROM completed_cards c LEFT JOIN campaigns camp ON camp.id = c.campaign_id
+         WHERE c.guild_id=$1 AND c.claimed IS NOT TRUE ${campFilter ? "AND c.campaign_id=$2" : ""}
+         ORDER BY c.completed_at ASC`,
+        campFilter ? [guildId, campFilter.id] : [guildId]
+      );
+      // group by member, skip anyone no longer in the server
+      const byUser = new Map();
+      for (const r of res.rows) {
+        if (!byUser.has(r.user_id)) byUser.set(r.user_id, []);
+        byUser.get(r.user_id).push(r);
+      }
+      const entries = [];
+      let total = 0;
+      for (const [userId, cards] of byUser) {
+        const member = await interaction.guild.members.fetch(userId).catch(() => null);
+        if (!member) continue;
+        total += cards.length;
+        let block = `### ${member.user.username} — ${cards.length} unclaimed\n`;
+        for (const r of cards) {
+          const date = `<t:${Math.floor(Number(r.completed_at) / 1000)}:D>`;
+          let note = "";
+          if (r.claim_days) {
+            const deadline = Number(r.completed_at) + r.claim_days * 86400000;
+            note = deadline < Date.now() ? " — ⏰ claim expired" : ` — claim by <t:${Math.floor(deadline / 1000)}:D>`;
+          }
+          block += `<:BULLET:1488760457073524947> **${r.label || "No Campaign"}** — Card #${r.card_number} — ${date}${note}\n`;
+        }
+        entries.push(block);
+      }
+      const title = `## <a:RojasClock:1510787896574083182> Unclaimed Rewards${campFilter ? ` — ${campFilter.label}` : ""} <a:RojasClock:1510787896574083182>`;
+      if (!entries.length) return interaction.editReply({ content: `${title}\n\n<:checkmark:1510784068487479318> No unclaimed rewards right now.` });
+
+      // build pages under the 2000-char limit
+      const pages = [];
+      let cur = "";
+      for (const e of entries) {
+        if (cur.length + e.length > 1500 && cur) { pages.push(cur); cur = ""; }
+        cur += e + "\n";
+      }
+      if (cur) pages.push(cur);
+      const buildPage = (i) => `${title}\n*${total} unclaimed across ${entries.length} member(s) — page ${i + 1}/${pages.length}*\n\n${pages[i]}`;
+      const buildButtons = (i) => pages.length <= 1 ? [] : [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId("uc_prev").setLabel("◀ Previous").setStyle(ButtonStyle.Secondary).setDisabled(i === 0),
+        new ButtonBuilder().setCustomId("uc_next").setLabel("Next ▶").setStyle(ButtonStyle.Secondary).setDisabled(i === pages.length - 1),
+      )];
+      let page = 0;
+      const msg = await interaction.editReply({ content: buildPage(0), components: buildButtons(0), allowedMentions: { users: [], roles: [] } });
+      if (pages.length <= 1) return;
+      const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 120_000 });
+      collector.on("collect", async (btn) => {
+        if (btn.user.id !== interaction.user.id) return btn.reply({ content: "❌ Only the person who ran this command can flip pages.", flags: 64 });
+        if (btn.customId === "uc_prev") page = Math.max(0, page - 1);
+        if (btn.customId === "uc_next") page = Math.min(pages.length - 1, page + 1);
+        await btn.update({ content: buildPage(page), components: buildButtons(page) });
       });
       collector.on("end", () => msg.edit({ components: [] }).catch(() => {}));
       return;
