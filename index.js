@@ -614,23 +614,10 @@ const commands = [
     .setDescription("Stamp card system")
 
     .addSubcommand((s) =>
-      s.setName("reassign").setDescription("Assign all existing stamps/completed cards to a campaign (managers only)")
-        .addStringOption((o) =>
-          o.setName("campaign").setDescription("Campaign to assign all existing stamps to").setRequired(true).setAutocomplete(true)
-        )
-    )
-    .addSubcommand((s) =>
-      s.setName("memberlist").setDescription("Show all members' stamp counts (managers only)")
-    )
-    .addSubcommand((s) =>
       s.setName("unclaimed").setDescription("List members' unclaimed rewards by campaign (managers only)")
         .addStringOption((o) =>
           o.setName("campaign").setDescription("Only show this campaign (optional)").setAutocomplete(true)
         )
-    )
-    .addSubcommand((s) =>
-      s.setName("memberstats").setDescription("Show a member's full stamp record (managers only)")
-        .addUserOption((o) => o.setName("user").setDescription("Member to look up").setRequired(true))
     )
     .addSubcommand((s) =>
       s.setName("announce").setDescription("DM all members with a new card design announcement (managers only)")
@@ -644,9 +631,6 @@ const commands = [
         .addStringOption((o) =>
           o.setName("campaign").setDescription("Which campaign to view").setRequired(true).setAutocomplete(true)
         )
-    )
-    .addSubcommand((s) =>
-      s.setName("fixcampaigns").setDescription("Fix completed cards with missing campaign (managers only)")
     )
     .addSubcommand((s) =>
       s.setName("leaderboard").setDescription("View the top stamp holders")
@@ -716,12 +700,6 @@ const commands = [
         .addUserOption((o) => o.setName("user").setDescription("User").setRequired(true))
         .addStringOption((o) =>
           o.setName("card").setDescription("Switch to a new card after reset (optional)").setAutocomplete(true)
-        )
-    )
-    .addSubcommand((s) =>
-      s.setName("setstamp").setDescription("Set your preferred stamp design (managers only)")
-        .addStringOption((o) =>
-          o.setName("design").setDescription("Which stamp?").setRequired(true).addChoices(...STAMP_CHOICES)
         )
     )
     .addSubcommand((s) =>
@@ -931,7 +909,7 @@ client.on("interactionCreate", async (interaction) => {
     return interaction.respond(choices);
   }
 
-  if ((sub === "add" || sub === "remove" || sub === "reassign" || sub === "view") && focused.name === "campaign") {
+  if ((sub === "add" || sub === "remove" || sub === "view") && focused.name === "campaign") {
     const rows = await pool.query(
       `SELECT name, label FROM campaigns WHERE guild_id=$1 AND active=TRUE ORDER BY created_at DESC LIMIT 25`,
       [interaction.guildId]
@@ -975,82 +953,6 @@ client.on("interactionCreate", async (interaction) => {
   try {
     const sub = interaction.options.getSubcommand();
     const guildId = interaction.guild.id;
-
-    // ===== REASSIGN =====
-    if (sub === "reassign") {
-      if (!(await canManage(interaction))) return interaction.reply({ content: "<:wrong:1510784077794377838> You don't have permission.", flags: 64 });
-      await interaction.deferReply({ flags: 64 });
-
-      const campaignName = interaction.options.getString("campaign", true);
-      const camp = await getActiveCampaign(guildId, campaignName);
-      if (!camp) return interaction.editReply(`<:wrong:1510784077794377838> No active campaign named \`${campaignName}\`.`);
-
-      // Assign all stamps and completed_cards in this guild that have no campaign to this campaign
-      const stampsRes = await pool.query(
-        `UPDATE stamps SET campaign_id=$1 WHERE guild_id=$2 AND (campaign_id IS NULL) RETURNING user_id`,
-        [camp.id, guildId]
-      );
-      const completedRes = await pool.query(
-        `UPDATE completed_cards SET campaign_id=$1 WHERE guild_id=$2 AND (campaign_id IS NULL) RETURNING id`,
-        [camp.id, guildId]
-      );
-
-      const uniqueMembers = new Set(stampsRes.rows.map(r => r.user_id)).size;
-      return interaction.editReply(
-        `<:checkmark:1510784068487479318> **Reassign complete!**\n` +
-        `<:BULLET:1488760457073524947> Campaign: **${camp.label}**\n` +
-        `<:BULLET:1488760457073524947> Stamp records updated: **${stampsRes.rowCount}** (${uniqueMembers} members)\n` +
-        `<:BULLET:1488760457073524947> Completed cards updated: **${completedRes.rowCount}**`
-      );
-    }
-
-    // ===== MEMBERLIST =====
-    if (sub === "memberlist") {
-      if (!(await canManage(interaction))) return interaction.reply({ content: "<:wrong:1510784077794377838> You don't have permission to view member list.", flags: 64 });
-      await interaction.deferReply();
-
-      const rows = await getAllMembers(guildId);
-      if (!rows.length) return interaction.editReply({ content: "<:wrong:1510784077794377838> No stamp data found for this server." });
-
-      const PAGE_SIZE = 10;
-      const totalPages = Math.ceil(rows.length / PAGE_SIZE);
-
-      const buildPage = async (pageIndex) => {
-        const pageRows = rows.slice(pageIndex * PAGE_SIZE, (pageIndex + 1) * PAGE_SIZE);
-        let content = `## <a:purplesparkle:1510784631945953422> All Members Stamps <a:purplesparkle:1510784631945953422>\n*Page ${pageIndex + 1}/${totalPages}*\n\n`;
-        for (const row of pageRows) {
-          const member = await interaction.guild.members.fetch(row.user_id).catch(() => null);
-          const name = member ? member.user.username : `Unknown (${row.user_id})`;
-          const stamps = Math.min(Number(row.current_stamps), STAMP_GOAL);
-          const completedLine = Number(row.cards_completed) > 0 ? `\n<a:completed:1510786649439731803> ${row.cards_completed} Completed` : "";
-          const unclaimedLine = Number(row.unclaimed) > 0 ? `\n<a:Loading:1510810314709401751> ${row.unclaimed} Unclaimed` : "";
-          content += `### ${name} — ${stamps}/${STAMP_GOAL}${completedLine}${unclaimedLine}\n`;
-        }
-        return content;
-      };
-
-      const buildButtons = (pageIndex) => {
-        if (totalPages <= 1) return [];
-        return [new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId("ml_prev").setLabel("◀ Previous").setStyle(ButtonStyle.Secondary).setDisabled(pageIndex === 0),
-          new ButtonBuilder().setCustomId("ml_next").setLabel("Next ▶").setStyle(ButtonStyle.Secondary).setDisabled(pageIndex === totalPages - 1),
-        )];
-      };
-
-      let currentPage = 0;
-      const msg = await interaction.editReply({ content: await buildPage(0), components: buildButtons(0) });
-      if (totalPages <= 1) return;
-
-      const collector = msg.createMessageComponentCollector({ componentType: ComponentType.Button, time: 120_000 });
-      collector.on("collect", async (btn) => {
-        if (btn.user.id !== interaction.user.id) return btn.reply({ content: "❌ Only the person who ran this command can flip pages.", flags: 64 });
-        if (btn.customId === "ml_prev") currentPage = Math.max(0, currentPage - 1);
-        if (btn.customId === "ml_next") currentPage = Math.min(totalPages - 1, currentPage + 1);
-        await btn.update({ content: await buildPage(currentPage), components: buildButtons(currentPage) });
-      });
-      collector.on("end", () => msg.edit({ components: [] }).catch(() => {}));
-      return;
-    }
 
     // ===== UNCLAIMED =====
     if (sub === "unclaimed") {
@@ -1124,47 +1026,6 @@ client.on("interactionCreate", async (interaction) => {
       return;
     }
 
-    // ===== MEMBERSTATS =====
-    if (sub === "memberstats") {
-      if (!(await canManage(interaction))) return interaction.reply({ content: "❌ You don't have permission to view member stats.", flags: 64 });
-      const targetUser = interaction.options.getUser("user", true);
-
-      const savedCard = await getCard(guildId, targetUser.id);
-      const cardId = savedCard?.card_id;
-      const stampId = savedCard?.stamp_id || "black_stamp";
-      const currentCount = cardId ? await getCount(guildId, targetUser.id, cardId) : 0;
-      const completedRows = await getHistory(guildId, targetUser.id);
-      const totalCompleted = completedRows.length;
-      const unclaimed = completedRows.filter(r => !(r.claimed === true || r.claimed === 't' || r.claimed === 'true'));
-      const claimed = completedRows.filter(r => (r.claimed === true || r.claimed === 't' || r.claimed === 'true'));
-
-      const lines = [
-        `## 📋 Member Stats — ${targetUser}`,
-        ``,
-        `<:BULLET:1488760457073524947> **Current Card:** ${cardId && STAMP_CARDS[cardId] ? STAMP_CARDS[cardId].name : "Not set"}`,
-        `<:BULLET:1488760457073524947> **Current Stamps:** ${currentCount}/${STAMP_GOAL}`,
-        `<:BULLET:1488760457073524947> **Preferred Stamp:** ${STAMPS[stampId]?.name || stampId}`,
-        `<:BULLET:1488760457073524947> **Cards Completed:** ${totalCompleted}`,
-        `<:BULLET:1488760457073524947> **Unclaimed Rewards:** ${unclaimed.length}`,
-        `<:BULLET:1488760457073524947> **Claimed Rewards:** ${claimed.length}`,
-      ];
-
-      if (unclaimed.length > 0) {
-        lines.push(``, `**<a:RojasClock:1510787896574083182> Unclaimed Cards:**`);
-        for (const r of unclaimed) {
-          const cardName = STAMP_CARDS[r.card_id]?.name || r.card_id;
-          const date = `<t:${Math.floor(r.completed_at / 1000)}:D>`;
-          lines.push(`  • Card #${r.card_number} — ${cardName} — completed ${date}`);
-        }
-      }
-
-      return interaction.reply({
-        content: lines.join("\n"),
-        allowedMentions: { users: [], roles: [] },
-        flags: 64,
-      });
-    }
-
     // ===== ANNOUNCE =====
     if (sub === "announce") {
       if (!(await canManage(interaction))) return interaction.reply({ content: "❌ You don't have permission to send announcements.", flags: 64 });
@@ -1183,73 +1044,6 @@ client.on("interactionCreate", async (interaction) => {
         }
       }
       return interaction.editReply({ content: `✅ Announcement sent!\n> **Delivered:** ${sent} members\n> **Failed (DMs closed):** ${failed} members` });
-    }
-
-    // ===== FIXCAMPAIGNS =====
-    if (sub === "fixcampaigns") {
-      if (!(await canManage(interaction))) return interaction.reply({ content: "<:wrong:1510784077794377838> No permission.", flags: 64 });
-      await interaction.deferReply({ flags: 64 });
-
-      // Check what's there
-      const check = await pool.query(
-        `SELECT COUNT(*) as total, COUNT(campaign_id) as with_campaign FROM completed_cards WHERE guild_id=$1`,
-        [guildId]
-      );
-      const campaigns = await pool.query(
-        `SELECT id, name, label FROM campaigns WHERE guild_id=$1 ORDER BY created_at DESC`,
-        [guildId]
-      );
-
-      const nullCount = parseInt(check.rows[0].total) - parseInt(check.rows[0].with_campaign);
-
-      if (nullCount === 0) {
-        return interaction.editReply(
-          `✅ All **${check.rows[0].total}** completed cards already have campaigns assigned!\n` +
-          `Available campaigns: ${campaigns.rows.map(c => `**${c.label}** (id:${c.id})`).join(", ")}`
-        );
-      }
-
-      const res = await pool.query(`
-        UPDATE completed_cards SET campaign_id = (
-          SELECT id FROM campaigns 
-          WHERE guild_id = completed_cards.guild_id 
-          ORDER BY created_at DESC LIMIT 1
-        )
-        WHERE guild_id = $1 AND campaign_id IS NULL
-        RETURNING id
-      `, [guildId]);
-
-      return interaction.editReply(`<:checkmark:1510784068487479318> Fixed **${res.rowCount}** completed cards — campaign assigned!`);
-    }
-    if (sub === "leaderboard") {
-      const rows = await getLeaderboard(guildId);
-      if (!rows.length) return interaction.reply({ content: "<:wrong:1510784077794377838> No stamps have been issued yet.", flags: 64 });
-
-      const lines = [];
-      for (const row of rows) {
-        const member = await interaction.guild.members.fetch(row.user_id).catch(() => null);
-        if (!member) continue;
-        const stamps = Math.min(Number(row.current_stamps), STAMP_GOAL);
-        lines.push(`### ${member.user.username} — ${stamps}/${STAMP_GOAL}`);
-
-        // Get completed cards grouped by campaign
-        const campRes = await pool.query(
-          `SELECT c.label, COUNT(*) as total
-           FROM completed_cards cc
-           LEFT JOIN campaigns c ON cc.campaign_id = c.id
-           WHERE cc.guild_id=$1 AND cc.user_id=$2
-           GROUP BY c.label ORDER BY total DESC`,
-          [guildId, row.user_id]
-        );
-        for (const cr of campRes.rows) {
-          lines.push(`<a:completed:1510786649439731803> ${cr.total} completed — ${cr.label || "No Campaign"}`);
-        }
-      }
-
-      return interaction.reply({
-        content: `## <a:purplesparkle:1510784631945953422> Stamp Leaderboard <a:purplesparkle:1510784631945953422>\n<:member:1510784070957797396> **Top 10 Members:**\n\n` + lines.join("\n"),
-        allowedMentions: { users: [] },
-      });
     }
 
     // ===== HISTORY =====
@@ -1349,20 +1143,6 @@ client.on("interactionCreate", async (interaction) => {
       return interaction.reply({
         content: `${emoji} **Card #${cardNumber}** for **${targetUser.username}** has been marked as **${claimed ? 'Claimed' : 'Unclaimed'}**.`,
         allowedMentions: { users: [] },
-      });
-    }
-
-    // ===== SETSTAMP =====
-    if (sub === "setstamp") {
-      if (!(await canManage(interaction))) {
-        return interaction.reply({ content: "❌ Only managers can set a stamp preference.", flags: 64 });
-      }
-      const stampId = interaction.options.getString("design", true);
-      if (!STAMPS[stampId]) return interaction.reply({ content: "❌ Unknown stamp.", flags: 64 });
-      await setStaffStamp(guildId, interaction.user.id, stampId);
-      return interaction.reply({
-        content: `✅ Your preferred stamp is now **${STAMPS[stampId].name}**. It will be used automatically when you add stamps.`,
-        flags: 64,
       });
     }
 
