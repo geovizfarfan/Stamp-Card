@@ -555,6 +555,20 @@ async function resolveRewardRole(guildId) {
   const settings = await getGuildSettings(guildId);
   return settings?.reward_role_id || REWARD_ROLE_ID || "";
 }
+// Reward role stays while the member has any unclaimed completed card
+async function syncRewardRole(guild, userId) {
+  try {
+    const roleId = await resolveRewardRole(guild.id);
+    if (!roleId) return;
+    const member = await guild.members.fetch(userId).catch(() => null);
+    if (!member) return;
+    const r = await pool.query("SELECT COUNT(*) AS n FROM completed_cards WHERE guild_id=$1 AND user_id=$2 AND claimed IS NOT TRUE", [guild.id, userId]);
+    const owed = Number(r.rows[0].n) > 0;
+    const has = member.roles.cache.has(roleId);
+    if (owed && !has) await member.roles.add(roleId).catch(() => {});
+    if (!owed && has) await member.roles.remove(roleId).catch(() => {});
+  } catch (e) { console.error("syncRewardRole error:", e.message); }
+}
 async function resolveManagerRole(guildId) {
   const settings = await getGuildSettings(guildId);
   return settings?.manager_role_id || MOD_ROLE_ID || "";
@@ -1118,6 +1132,7 @@ client.on("interactionCreate", async (interaction) => {
       const campName = campRes?.rows[0]?.label || "No Campaign";
 
       await pool.query('DELETE FROM completed_cards WHERE id=$1', [record.id]);
+      await syncRewardRole(interaction.guild, targetUser.id);
 
       return interaction.reply({
         content: `🗑️ **Card #${cardNumber}** removed from **${targetUser.username}'s** history.\n<:BULLET:1488760457073524947> **Card:** ${cardName}\n<:BULLET:1488760457073524947> **Campaign:** ${campName}\n<:receipts:1488760952924143616> **Reason:** ${reason}`,
@@ -1142,6 +1157,7 @@ client.on("interactionCreate", async (interaction) => {
 
       const claimed = status === 'claimed';
       await setClaimedStatus(record.id, claimed);
+      await syncRewardRole(interaction.guild, targetUser.id);
 
       const emoji = claimed ? '<:checkmark:1510784068487479318>' : '<a:RojasClock:1510787896574083182>';
       return interaction.reply({
@@ -1510,7 +1526,7 @@ client.on("interactionCreate", async (interaction) => {
         await insertCompleted(guildId, targetUser.id, cardId, cardNumber, campaignId);
         await postCompletedWithImage({ interaction, targetUser, cardId, stampId, count: STAMP_GOAL, cardNumber, campaignLabel });
         await deleteCount(guildId, targetUser.id, cardId, campaignId);
-        if (rewardRoleId && !targetMember.roles.cache.has(rewardRoleId)) await targetMember.roles.add(rewardRoleId).catch(() => {});
+        await syncRewardRole(interaction.guild, targetUser.id);
         await logStampWithImage({ interaction, targetUser, cardId, stampId, action: `🏅 Card #${cardNumber} COMPLETED`, count: STAMP_GOAL, campaignLabel });
 
         if (overflow > 0) await upsertCount(guildId, targetUser.id, cardId, overflow, campaignId);
@@ -1522,8 +1538,7 @@ client.on("interactionCreate", async (interaction) => {
         );
       }
 
-      if (rewardRoleId && next >= STAMP_GOAL && !targetMember.roles.cache.has(rewardRoleId)) await targetMember.roles.add(rewardRoleId).catch(() => {});
-      if (rewardRoleId && next < STAMP_GOAL && targetMember.roles.cache.has(rewardRoleId)) await targetMember.roles.remove(rewardRoleId).catch(() => {});
+      await syncRewardRole(interaction.guild, targetUser.id);
 
       const reason = sub === "remove" ? interaction.options.getString("reason", true) : null;
 
